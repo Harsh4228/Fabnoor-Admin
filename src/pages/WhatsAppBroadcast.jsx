@@ -12,6 +12,18 @@ import { toast } from "react-toastify";
 
 const prettyName = (name) => name.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 
+// Variables like {{customer_name}} are filled from the contact's Name.
+const isNameField = (f) =>
+  f.kind === "text" && f.personalizable && /name/i.test(`${f.placeholder || ""} ${f.example || ""}`);
+
+// Excel column header for a variable: {{customer_city}} → "Customer City",
+// {{2}} → "Body 2", a dynamic URL button → "Shop Link Ending".
+const columnNameFor = (f) => {
+  if (f.placeholder && !/^\d+$/.test(f.placeholder)) return prettyName(f.placeholder);
+  if (f.placeholder) return `${f.group} ${f.placeholder}`;
+  return prettyName(f.label.replace(/["()]/g, "").replace(/\s+/g, " ").trim());
+};
+
 // Sensible starting values for a template's inputs.
 const initialParams = (tpl) => {
   const params = {};
@@ -19,7 +31,7 @@ const initialParams = (tpl) => {
     if (f.kind === "media") params[f.key] = { value: f.defaultValue || "" };
     else if (f.kind === "location") params[f.key] = { latitude: "", longitude: "", name: "", address: "" };
     else if (f.kind === "datetime") params[f.key] = { value: "" };
-    else if (f.personalizable && /name/i.test(`${f.placeholder || ""} ${f.example || ""}`)) params[f.key] = { source: "name", value: "" };
+    else if (isNameField(f)) params[f.key] = { source: "name", value: "" };
     else params[f.key] = { source: "fixed", value: "" };
   }
   return params;
@@ -38,24 +50,41 @@ const firstMissingField = (tpl, params) => {
       if (!v.value) return f.label;
     } else if ((v.source || "fixed") === "fixed" && !String(v.value || "").trim()) {
       return f.label;
+    } else if (v.source === "column" && !v.column) {
+      return `${f.label} (choose a column)`;
     }
   }
   return null;
 };
 
-// Text shown in the preview bubble for each variable.
-const previewValue = (v, f) => {
-  if (v?.source === "name") return "Customer Name";
-  if (v?.source === "mobile") return "9876543210";
+// Text shown in the preview bubble for each variable, using the first
+// contact in the list as the sample customer when there is one.
+const previewValue = (v, f, sample) => {
+  if (v?.source === "name") return sample?.name || "Customer Name";
+  if (v?.source === "mobile") return sample?.mobile || "9876543210";
+  if (v?.source === "column") return sample?.fields?.[v.column] || v.fallback || (v.column ? `[${v.column}]` : null);
   return v?.value || f?.example || null;
 };
 
-const fillPreview = (text, prefix, tpl, params) =>
+const fillPreview = (text, prefix, tpl, params, sample) =>
   (text || "").replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (whole, key) => {
     const fieldKey = tpl.category === "AUTHENTICATION" && prefix === "body" ? "otp_code" : `${prefix}:${key}`;
     const f = tpl.fields.find((x) => x.key === fieldKey);
-    return previewValue(params[fieldKey], f) || whole;
+    return previewValue(params[fieldKey], f, sample) || whole;
   });
+
+// "Customer City" / "customer_city" / "City" all match each other.
+const normKey = (k) => String(k || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// Extra values per contact (beyond name + mobile), keyed by column name.
+const buildFields = (headers, row, from) => {
+  const fields = {};
+  for (let i = from; i < Math.max(headers.length, row.length); i++) {
+    const key = String(headers[i] || "").trim() || `Column ${i + 1}`;
+    fields[key] = String(row[i] ?? "").trim();
+  }
+  return fields;
+};
 
 const inputCls =
   "w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
@@ -63,7 +92,7 @@ const inputCls =
 const MEDIA_ACCEPT = { image: "image/jpeg,image/png", video: "video/mp4,video/3gpp", document: "application/pdf" };
 
 /* ── Inputs for one template, built from the fields the backend reports ── */
-const TemplateFields = ({ tpl, params, setParams, token }) => {
+const TemplateFields = ({ tpl, params, setParams, token, columns = [] }) => {
   const [uploading, setUploading] = useState(null);
   const set = (key, patch) => setParams((p) => ({ ...p, [key]: { ...p[key], ...patch } }));
 
@@ -110,13 +139,27 @@ const TemplateFields = ({ tpl, params, setParams, token }) => {
               <div className="flex gap-2">
                 {f.personalizable && (
                   <select
-                    value={v.source || "fixed"}
-                    onChange={(e) => set(f.key, { source: e.target.value })}
-                    className="px-2 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500"
+                    value={v.source === "column" ? `col:${v.column || ""}` : v.source || "fixed"}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val.startsWith("col:")) set(f.key, { source: "column", column: val.slice(4) });
+                      else set(f.key, { source: val });
+                    }}
+                    className="max-w-[45%] px-2 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500"
                   >
                     <option value="fixed">Fixed text</option>
                     <option value="name">Customer name</option>
                     <option value="mobile">Customer mobile</option>
+                    {columns.length > 0 && (
+                      <optgroup label="Per customer (from contact list)">
+                        {columns.map((c) => (
+                          <option key={c} value={`col:${c}`}>Column: {c}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {v.source === "column" && v.column && !columns.includes(v.column) && (
+                      <option value={`col:${v.column}`}>Column: {v.column} (not in list)</option>
+                    )}
                   </select>
                 )}
                 {(v.source || "fixed") === "fixed" ? (
@@ -124,6 +167,14 @@ const TemplateFields = ({ tpl, params, setParams, token }) => {
                     value={v.value || ""}
                     onChange={(e) => set(f.key, { source: "fixed", value: e.target.value })}
                     placeholder={f.example ? `e.g. ${f.example}` : "Enter value"}
+                    className={inputCls}
+                  />
+                ) : v.source === "column" ? (
+                  <input
+                    value={v.fallback || ""}
+                    onChange={(e) => set(f.key, { fallback: e.target.value })}
+                    placeholder="Default if blank (optional)"
+                    title="Used for customers whose cell is empty. Without it, those customers are skipped."
                     className={inputCls}
                   />
                 ) : (
@@ -303,7 +354,9 @@ const WhatsAppBroadcast = ({ token }) => {
           language: selectedTemplate.language,
           params,
           mobile: testMobile.trim(),
-          name: "Test Customer",
+          // Use the first contact's values so the test looks like the real thing
+          name: previewList[0]?.name || "Test Customer",
+          fields: previewList[0]?.fields || {},
         }),
       });
       const data = await res.json();
@@ -325,8 +378,8 @@ const WhatsAppBroadcast = ({ token }) => {
       .map((line) => {
         const parts = line.split(",").map((p) => p.trim());
         return parts.length >= 2
-          ? { name: parts[0], mobile: parts[1] }
-          : { name: "", mobile: parts[0] };
+          ? { name: parts[0], mobile: parts[1], fields: buildFields([], parts, 2) }
+          : { name: "", mobile: parts[0], fields: {} };
       })
       .filter((c) => c.mobile);
   };
@@ -341,6 +394,46 @@ const WhatsAppBroadcast = ({ token }) => {
   const rawList = getRawList();
   const previewList = deduplicate(rawList);
   const dupCount = rawList.length - previewList.length;
+
+  // Per-customer columns available for template variables (Excel headers,
+  // extra manual values, or DB fields like City / Shop Name).
+  const columns = [...new Set(previewList.flatMap((c) => Object.keys(c.fields || {})))];
+  const columnsKey = columns.join("|");
+
+  // Auto-link variables to a column with the same name, e.g. {{city}} -> "City"
+  useEffect(() => {
+    if (!selectedTemplate || !columnsKey) return;
+    const cols = columnsKey.split("|");
+    setParams((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const f of selectedTemplate.fields) {
+        if (f.kind !== "text" || !f.personalizable || !f.placeholder) continue;
+        const cur = prev[f.key] || {};
+        if ((cur.source || "fixed") !== "fixed" || cur.value) continue;
+        const match = cols.find(
+          (c) => normKey(c) === normKey(columnNameFor(f)) || (f.placeholder && normKey(c) === normKey(f.placeholder))
+        );
+        if (match) {
+          next[f.key] = { source: "column", column: match };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [selectedTemplate, columnsKey]);
+
+  // Contacts that will be skipped because a linked column is blank for them
+  const columnGaps = selectedTemplate
+    ? selectedTemplate.fields
+        .map((f) => {
+          const v = params[f.key];
+          if (v?.source !== "column" || !v.column || String(v.fallback || "").trim()) return null;
+          const count = previewList.filter((c) => !String(c.fields?.[v.column] ?? "").trim()).length;
+          return count ? { column: v.column, count } : null;
+        })
+        .filter(Boolean)
+    : [];
 
   /* ── Load customers from DB ───────────────────────────── */
   const loadDbCustomers = async () => {
@@ -394,12 +487,20 @@ const WhatsAppBroadcast = ({ token }) => {
       try {
         const wb = XLSX.read(evt.target.result, { type: "binary" });
         const ws = wb.Sheets[wb.SheetNames[0]];
-        const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
+        // raw rows keep mobiles exact; formatted rows keep dates/amounts as shown in Excel
+        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+        const shown = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false });
         const firstCell = String(rows[0]?.[0] || "").toLowerCase();
-        const startRow = firstCell.includes("name") ? 1 : 0;
+        const hasHeader = firstCell.includes("name");
+        const headers = hasHeader ? rows[0].map((h) => String(h).trim()) : [];
+        const startRow = hasHeader ? 1 : 0;
         const parsed = rows
           .slice(startRow)
-          .map((row) => ({ name: String(row[0] || "").trim(), mobile: String(row[1] || "").trim() }))
+          .map((row, i) => ({
+            name: String(row[0] || "").trim(),
+            mobile: String(row[1] || "").trim(),
+            fields: buildFields(headers, shown[i + startRow] || [], 2),
+          }))
           .filter((c) => c.mobile);
         setExcelContacts(parsed);
         toast.success(`${parsed.length} contacts loaded`);
@@ -411,11 +512,44 @@ const WhatsAppBroadcast = ({ token }) => {
     e.target.value = "";
   };
 
+  // Excel file shaped for the selected template: Name, Mobile + one column per
+  // variable. Column headers match columnNameFor(), so on upload every column
+  // links to its variable automatically.
   const downloadSample = () => {
-    const ws = XLSX.utils.aoa_to_sheet([["Name", "Mobile"], ["Rahul Shah", "9979624404"], ["Priya Mehta", "9876543210"]]);
+    const tpl = selectedTemplate?.supported ? selectedTemplate : null;
+    const varFields = (tpl?.fields || []).filter((f) => f.kind === "text" && f.personalizable && !isNameField(f));
+    const headers = ["Name", "Mobile", ...varFields.map(columnNameFor)];
+    const example = ["Rahul Shah", "9979624404", ...varFields.map((f) => f.example || "")];
+
+    const ws = XLSX.utils.aoa_to_sheet([headers, example]);
+    ws["!cols"] = headers.map((h) => ({ wch: Math.max(14, h.length + 4) }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Contacts");
-    XLSX.writeFile(wb, "fabnoor_contacts_sample.xlsx");
+
+    if (tpl) {
+      const panelOnly = tpl.fields.filter((f) => !varFields.includes(f) && !isNameField(f));
+      const help = XLSX.utils.aoa_to_sheet([
+        [`Template: ${tpl.name} (${tpl.language})`],
+        [],
+        ["Column", "Fills", "Example"],
+        ["Name", "Customer name" + (tpl.fields.some(isNameField) ? " (also used for the name variable)" : ""), "Rahul Shah"],
+        ["Mobile", "WhatsApp number, 10 digits or with 91", "9979624404"],
+        ...varFields.map((f) => [columnNameFor(f), f.label, f.example || ""]),
+        [],
+        ["Replace the example row with your customers — one customer per row."],
+        ["Blank cells: that customer is skipped, unless you set a default in the panel."],
+        ...(panelOnly.length
+          ? [[], ["Set once in the admin panel (same for everyone):"], ...panelOnly.map((f) => [f.label])]
+          : []),
+        [],
+        ["Template text:"],
+        [tpl.preview.body],
+      ]);
+      help["!cols"] = [{ wch: 24 }, { wch: 48 }, { wch: 20 }];
+      XLSX.utils.book_append_sheet(wb, help, "How to fill");
+    }
+
+    XLSX.writeFile(wb, tpl ? `${tpl.name}_contacts.xlsx` : "fabnoor_contacts_sample.xlsx");
   };
 
   /* ── Send broadcast (SSE streaming) ──────────────────── */
@@ -499,7 +633,7 @@ const WhatsAppBroadcast = ({ token }) => {
   /* ── Retry failed contacts ────────────────────────────── */
   const handleRetry = () => {
     if (!results?.failed?.length) return;
-    const retryList = results.failed.map((f) => ({ name: f.name, mobile: f.mobile }));
+    const retryList = results.failed.map((f) => ({ name: f.name, mobile: f.mobile, fields: f.fields || {} }));
     setResults(null);
     handleSend(retryList);
   };
@@ -662,7 +796,23 @@ const WhatsAppBroadcast = ({ token }) => {
                   </span>
                 </p>
                 {selectedTemplate.supported ? (
-                  <TemplateFields tpl={selectedTemplate} params={params} setParams={setParams} token={token} />
+                  <>
+                    <TemplateFields tpl={selectedTemplate} params={params} setParams={setParams} token={token} columns={columns} />
+                    <button
+                      onClick={downloadSample}
+                      className="mt-4 flex items-center gap-1.5 px-3 py-2 bg-green-50 hover:bg-green-100 text-green-700 rounded-lg text-xs font-semibold transition-all"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                      </svg>
+                      Download Excel for this template — fill one row per customer, then upload in “Import Excel / CSV”
+                    </button>
+                    {columnGaps.map((g) => (
+                      <p key={g.column} className="mt-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-amber-700 text-xs">
+                        {g.count} contact{g.count > 1 ? "s have" : " has"} an empty "{g.column}" — they will be skipped. Add a default value to send to them too.
+                      </p>
+                    ))}
+                  </>
                 ) : (
                   <p className="px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-700 text-sm">
                     {selectedTemplate.unsupportedReason}. Pick another template.
@@ -731,7 +881,9 @@ const WhatsAppBroadcast = ({ token }) => {
                 <p className="text-xs text-slate-400 mb-3">
                   Format:{" "}
                   <span className="font-mono bg-slate-100 px-1 rounded">Name, Mobile</span> or just{" "}
-                  <span className="font-mono bg-slate-100 px-1 rounded">Mobile</span>
+                  <span className="font-mono bg-slate-100 px-1 rounded">Mobile</span>. Extra values after the mobile
+                  (e.g. <span className="font-mono bg-slate-100 px-1 rounded">Rahul, 9979624404, Surat, 20%</span>)
+                  become Column 3, Column 4… for template variables.
                 </p>
                 <textarea
                   value={manualInput}
@@ -754,7 +906,8 @@ const WhatsAppBroadcast = ({ token }) => {
                     <p className="text-xs text-slate-400 mt-1">
                       Columns:{" "}
                       <span className="font-mono bg-slate-100 px-1 rounded">Name</span> and{" "}
-                      <span className="font-mono bg-slate-100 px-1 rounded">Mobile</span>
+                      <span className="font-mono bg-slate-100 px-1 rounded">Mobile</span>, then one column per
+                      template variable. Download the Excel for the selected template to get the exact columns.
                     </p>
                   </div>
                   <button
@@ -764,7 +917,7 @@ const WhatsAppBroadcast = ({ token }) => {
                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                     </svg>
-                    Sample File
+                    {selectedTemplate?.supported ? "Excel for this template" : "Sample File"}
                   </button>
                 </div>
 
@@ -975,14 +1128,14 @@ const WhatsAppBroadcast = ({ token }) => {
                       <div className="p-3">
                         {header?.format === "TEXT" && (
                           <p className="text-[13px] font-bold text-slate-800 mb-1">
-                            {fillPreview(header.text, "header", selectedTemplate, params)}
+                            {fillPreview(header.text, "header", selectedTemplate, params, previewList[0])}
                           </p>
                         )}
                         {limitedTimeOffer && (
                           <p className="text-[12px] font-semibold text-slate-700 mb-1">⏱ {limitedTimeOffer}</p>
                         )}
                         <p className="text-[13px] text-slate-800 leading-relaxed whitespace-pre-wrap">
-                          {fillPreview(body, "body", selectedTemplate, params)}
+                          {fillPreview(body, "body", selectedTemplate, params, previewList[0])}
                         </p>
                         {footer && <p className="text-[11px] text-slate-400 mt-1">{footer}</p>}
                         <p className="text-[10px] text-slate-400 mt-2 text-right">12:00 PM ✓✓</p>
@@ -1021,6 +1174,11 @@ const WhatsAppBroadcast = ({ token }) => {
                         <p className="text-xs font-semibold text-slate-700 truncate">{c.name}</p>
                       )}
                       <p className="text-xs text-slate-400 font-mono">{c.mobile}</p>
+                      {Object.values(c.fields || {}).some(Boolean) && (
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {Object.entries(c.fields).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join(" · ")}
+                        </p>
+                      )}
                     </div>
                   </div>
                 ))}
