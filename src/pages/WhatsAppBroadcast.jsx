@@ -3,20 +3,191 @@ import * as XLSX from "xlsx";
 import { backendUrl } from "../constants";
 import { toast } from "react-toastify";
 
-const TEMPLATES = [
-  {
-    label: "Welcome Offer",
-    value: "fabnoor_welcome_offer",
-    hasImage: true,
-    preview: "Hi {{customer_name}}, Welcome to Fabnoor! Explore our latest wholesale collection and get exclusive deals. Shop now!",
-  },
-  {
-    label: "Hello World (Test)",
-    value: "hello_world",
-    hasImage: false,
-    preview: "Hello World! This is a test message from WhatsApp Business API.",
-  },
-];
+/*
+ * Templates are loaded live from Meta (GET /api/whatsapp/templates). The
+ * backend tells us which inputs each template needs (`fields`), so any new
+ * template approved in WhatsApp Manager appears here with the right form —
+ * no code change needed.
+ */
+
+const prettyName = (name) => name.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+// Sensible starting values for a template's inputs.
+const initialParams = (tpl) => {
+  const params = {};
+  for (const f of tpl?.fields || []) {
+    if (f.kind === "media") params[f.key] = { value: f.defaultValue || "" };
+    else if (f.kind === "location") params[f.key] = { latitude: "", longitude: "", name: "", address: "" };
+    else if (f.kind === "datetime") params[f.key] = { value: "" };
+    else if (f.personalizable && /name/i.test(`${f.placeholder || ""} ${f.example || ""}`)) params[f.key] = { source: "name", value: "" };
+    else params[f.key] = { source: "fixed", value: "" };
+  }
+  return params;
+};
+
+// Mirrors the backend's validateParams so the Send button can be disabled early.
+const firstMissingField = (tpl, params) => {
+  if (!tpl) return "Select a template";
+  if (!tpl.supported) return tpl.unsupportedReason;
+  for (const f of tpl.fields) {
+    if (!f.required) continue;
+    const v = params[f.key] || {};
+    if (f.kind === "location") {
+      if (v.latitude === "" || v.longitude === "" || v.latitude == null || v.longitude == null) return f.label;
+    } else if (f.kind === "media" || f.kind === "datetime") {
+      if (!v.value) return f.label;
+    } else if ((v.source || "fixed") === "fixed" && !String(v.value || "").trim()) {
+      return f.label;
+    }
+  }
+  return null;
+};
+
+// Text shown in the preview bubble for each variable.
+const previewValue = (v, f) => {
+  if (v?.source === "name") return "Customer Name";
+  if (v?.source === "mobile") return "9876543210";
+  return v?.value || f?.example || null;
+};
+
+const fillPreview = (text, prefix, tpl, params) =>
+  (text || "").replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (whole, key) => {
+    const fieldKey = tpl.category === "AUTHENTICATION" && prefix === "body" ? "otp_code" : `${prefix}:${key}`;
+    const f = tpl.fields.find((x) => x.key === fieldKey);
+    return previewValue(params[fieldKey], f) || whole;
+  });
+
+const inputCls =
+  "w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
+
+const MEDIA_ACCEPT = { image: "image/jpeg,image/png", video: "video/mp4,video/3gpp", document: "application/pdf" };
+
+/* ── Inputs for one template, built from the fields the backend reports ── */
+const TemplateFields = ({ tpl, params, setParams, token }) => {
+  const [uploading, setUploading] = useState(null);
+  const set = (key, patch) => setParams((p) => ({ ...p, [key]: { ...p[key], ...patch } }));
+
+  const uploadMedia = async (key, file) => {
+    if (!file) return;
+    setUploading(key);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`${backendUrl}/api/whatsapp/template-media`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!data.success) throw new Error(data.message || "Upload failed");
+      set(key, { value: data.url, filename: data.filename });
+      toast.success("File uploaded");
+    } catch (err) {
+      toast.error(err.message || "Upload failed");
+    } finally {
+      setUploading(null);
+    }
+  };
+
+  if (!tpl.fields.length) {
+    return <p className="text-xs text-slate-400">This template has no variables — it will be sent as is.</p>;
+  }
+
+  return (
+    <div className="space-y-4">
+      {tpl.fields.map((f) => {
+        const v = params[f.key] || {};
+        return (
+          <div key={f.key}>
+            <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+              <span className="text-slate-400 font-normal">{f.group} · </span>
+              {f.label}
+              {!f.required && <span className="text-slate-400 font-normal"> (optional)</span>}
+            </label>
+            {f.hint && <p className="text-[11px] text-slate-400 font-mono mb-1.5 break-all">{f.hint}</p>}
+
+            {f.kind === "text" && (
+              <div className="flex gap-2">
+                {f.personalizable && (
+                  <select
+                    value={v.source || "fixed"}
+                    onChange={(e) => set(f.key, { source: e.target.value })}
+                    className="px-2 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="fixed">Fixed text</option>
+                    <option value="name">Customer name</option>
+                    <option value="mobile">Customer mobile</option>
+                  </select>
+                )}
+                {(v.source || "fixed") === "fixed" ? (
+                  <input
+                    value={v.value || ""}
+                    onChange={(e) => set(f.key, { source: "fixed", value: e.target.value })}
+                    placeholder={f.example ? `e.g. ${f.example}` : "Enter value"}
+                    className={inputCls}
+                  />
+                ) : (
+                  <p className="flex-1 px-3 py-2 text-xs text-slate-500 bg-green-50 border border-green-100 rounded-lg">
+                    Filled automatically for each contact
+                  </p>
+                )}
+              </div>
+            )}
+
+            {f.kind === "media" && (
+              <div className="space-y-2">
+                <div className="flex gap-2">
+                  <input
+                    value={v.value || ""}
+                    onChange={(e) => set(f.key, { value: e.target.value })}
+                    placeholder={`Public ${f.mediaType} URL (https://…)`}
+                    className={inputCls}
+                  />
+                  <label className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap">
+                    {uploading === f.key ? <Spinner cls="w-3.5 h-3.5" /> : "Upload"}
+                    <input
+                      type="file"
+                      accept={MEDIA_ACCEPT[f.mediaType]}
+                      className="hidden"
+                      disabled={uploading === f.key}
+                      onChange={(e) => { uploadMedia(f.key, e.target.files[0]); e.target.value = ""; }}
+                    />
+                  </label>
+                </div>
+                {f.mediaType === "image" && v.value && (
+                  <img src={v.value} alt="" className="h-20 rounded-lg border border-slate-200 object-cover" />
+                )}
+              </div>
+            )}
+
+            {f.kind === "location" && (
+              <div className="grid grid-cols-2 gap-2">
+                {["latitude", "longitude", "name", "address"].map((k) => (
+                  <input
+                    key={k}
+                    value={v[k] || ""}
+                    onChange={(e) => set(f.key, { [k]: e.target.value })}
+                    placeholder={k[0].toUpperCase() + k.slice(1)}
+                    className={inputCls}
+                  />
+                ))}
+              </div>
+            )}
+
+            {f.kind === "datetime" && (
+              <input
+                type="datetime-local"
+                value={v.value || ""}
+                onChange={(e) => set(f.key, { value: e.target.value })}
+                className={inputCls}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
 
 const WA_SVG = (cls = "w-5 h-5") => (
   <svg className={cls} fill="currentColor" viewBox="0 0 24 24">
@@ -47,7 +218,15 @@ const WhatsAppBroadcast = ({ token }) => {
   const [activeTab, setActiveTab] = useState("manual");
   const [manualInput, setManualInput] = useState("");
   const [excelContacts, setExcelContacts] = useState([]);
-  const [templateName, setTemplateName] = useState("fabnoor_welcome_offer");
+
+  // Templates (loaded live from Meta)
+  const [templates, setTemplates] = useState([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [templatesError, setTemplatesError] = useState("");
+  const [templateId, setTemplateId] = useState("");
+  const [params, setParams] = useState({});
+  const [testMobile, setTestMobile] = useState("");
+  const [testSending, setTestSending] = useState(false);
 
   // DB customers tab
   const [dbContacts, setDbContacts] = useState([]);
@@ -70,7 +249,72 @@ const WhatsAppBroadcast = ({ token }) => {
   const [logDetailLoading, setLogDetailLoading] = useState(null);
 
   const fileRef = useRef(null);
-  const selectedTemplate = TEMPLATES.find((t) => t.value === templateName) || TEMPLATES[0];
+  const selectedTemplate = templates.find((t) => t.id === templateId) || null;
+  const missingField = firstMissingField(selectedTemplate, params);
+
+  const selectTemplate = (id, list = templates) => {
+    setTemplateId(id);
+    setParams(initialParams(list.find((t) => t.id === id)));
+  };
+
+  /* ── Load approved templates from Meta ────────────────── */
+  const loadTemplates = useCallback(async (refresh = false) => {
+    setTemplatesLoading(true);
+    setTemplatesError("");
+    try {
+      const res = await fetch(`${backendUrl}/api/whatsapp/templates${refresh ? "?refresh=1" : ""}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.message || "Failed to load templates");
+      setTemplates(data.templates);
+      // Keep the current selection if it still exists, otherwise pick the first usable one
+      setTemplateId((current) => {
+        const keep = data.templates.find((t) => t.id === current);
+        const next = keep || data.templates.find((t) => t.supported && t.name !== "hello_world") || data.templates[0];
+        if (!keep) setParams(initialParams(next));
+        return next?.id || "";
+      });
+      if (refresh) toast.success(`${data.templates.length} approved templates loaded`);
+    } catch (err) {
+      setTemplatesError(err.message || "Failed to load templates");
+    } finally {
+      setTemplatesLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    loadTemplates();
+  }, [loadTemplates]);
+
+  /* ── Send a test to one number before the bulk send ───── */
+  const handleTestSend = async () => {
+    if (!testMobile.trim()) {
+      toast.error("Enter a mobile number for the test");
+      return;
+    }
+    setTestSending(true);
+    try {
+      const res = await fetch(`${backendUrl}/api/whatsapp/test-send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          templateName: selectedTemplate.name,
+          language: selectedTemplate.language,
+          params,
+          mobile: testMobile.trim(),
+          name: "Test Customer",
+        }),
+      });
+      const data = await res.json();
+      if (data.success) toast.success(data.message || "Test message sent");
+      else toast.error(data.message || "Test failed");
+    } catch {
+      toast.error("Test failed");
+    } finally {
+      setTestSending(false);
+    }
+  };
 
   /* ── Compute contact lists ────────────────────────────── */
   const parseManualInput = () => {
@@ -181,6 +425,10 @@ const WhatsAppBroadcast = ({ token }) => {
       toast.error("No valid contacts to send");
       return;
     }
+    if (missingField) {
+      toast.error(`Please fill: ${missingField}`);
+      return;
+    }
 
     setSending(true);
     setResults(null);
@@ -190,7 +438,12 @@ const WhatsAppBroadcast = ({ token }) => {
       const response = await fetch(`${backendUrl}/api/whatsapp/broadcast-stream`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ contacts: list, templateName }),
+        body: JSON.stringify({
+          contacts: list,
+          templateName: selectedTemplate.name,
+          language: selectedTemplate.language,
+          params,
+        }),
       });
 
       if (!response.ok) {
@@ -359,21 +612,93 @@ const WhatsAppBroadcast = ({ token }) => {
 
           {/* Template selector */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5">
-            <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
-              Select Template
-            </label>
-            <select
-              value={templateName}
-              onChange={(e) => setTemplateName(e.target.value)}
-              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 text-sm focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-            >
-              {TEMPLATES.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label} ({t.value})
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center justify-between mb-3">
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">
+                Select Template
+              </label>
+              <button
+                onClick={() => loadTemplates(true)}
+                disabled={templatesLoading}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 rounded-lg text-xs font-semibold transition-all"
+                title="Fetch newly approved templates from Meta"
+              >
+                {templatesLoading ? (
+                  <Spinner cls="w-3.5 h-3.5" />
+                ) : (
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                )}
+                Refresh from Meta
+              </button>
+            </div>
+
+            {templatesError ? (
+              <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-xl text-red-600 text-sm">
+                {templatesError}
+              </div>
+            ) : (
+              <select
+                value={templateId}
+                onChange={(e) => selectTemplate(e.target.value)}
+                disabled={templatesLoading && !templates.length}
+                className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 text-sm focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+              >
+                {!templates.length && <option value="">{templatesLoading ? "Loading templates..." : "No approved templates"}</option>}
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id} disabled={!t.supported}>
+                    {prettyName(t.name)} ({t.name} · {t.language}){t.supported ? "" : " — not supported yet"}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {selectedTemplate && (
+              <div className="mt-5 pt-5 border-t border-slate-100">
+                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
+                  Template Values
+                  <span className="ml-2 normal-case font-medium text-slate-400">
+                    {selectedTemplate.category?.toLowerCase()}
+                  </span>
+                </p>
+                {selectedTemplate.supported ? (
+                  <TemplateFields tpl={selectedTemplate} params={params} setParams={setParams} token={token} />
+                ) : (
+                  <p className="px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-700 text-sm">
+                    {selectedTemplate.unsupportedReason}. Pick another template.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
+
+          {/* Test send */}
+          {selectedTemplate?.supported && (
+            <div className="bg-white rounded-2xl border border-slate-200 p-5">
+              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">
+                Send a Test First
+              </label>
+              <p className="text-xs text-slate-400 mb-3">
+                Check the message on your own phone before sending it to everyone.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={testMobile}
+                  onChange={(e) => setTestMobile(e.target.value)}
+                  placeholder="Your mobile number"
+                  className={inputCls}
+                />
+                <button
+                  onClick={handleTestSend}
+                  disabled={testSending || !!missingField}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold rounded-lg whitespace-nowrap flex items-center gap-2"
+                >
+                  {testSending && <Spinner cls="w-4 h-4" />}
+                  Send Test
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Input tabs */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5">
@@ -599,9 +924,12 @@ const WhatsAppBroadcast = ({ token }) => {
           )}
 
           {/* Send button */}
+          {missingField && previewList.length > 0 && !sending && (
+            <p className="text-xs text-amber-600 text-center -mb-2">Fill in: {missingField}</p>
+          )}
           <button
             onClick={() => handleSend()}
-            disabled={sending || previewList.length === 0}
+            disabled={sending || previewList.length === 0 || !!missingField}
             className="w-full py-3.5 bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-md shadow-green-900/20 transition-all flex items-center justify-center gap-2"
           >
             {sending ? (
@@ -627,21 +955,47 @@ const WhatsAppBroadcast = ({ token }) => {
               Template Preview
             </h3>
             <div className="bg-[#ece5dd] rounded-xl p-4 min-h-[120px]">
-              <div className="bg-white rounded-xl overflow-hidden shadow-sm max-w-[260px]">
-                {selectedTemplate.hasImage && (
-                  <div className="bg-slate-200 h-28 flex items-center justify-center">
-                    <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                    </svg>
+              {!selectedTemplate ? (
+                <p className="text-xs text-slate-500 text-center py-8">
+                  {templatesLoading ? "Loading..." : "No template selected"}
+                </p>
+              ) : (() => {
+                const { header, body, footer, buttons, limitedTimeOffer } = selectedTemplate.preview;
+                const media = params.header_media?.value;
+                return (
+                  <div className="max-w-[260px]">
+                    <div className="bg-white rounded-xl overflow-hidden shadow-sm">
+                      {header?.format === "IMAGE" && media ? (
+                        <img src={media} alt="" className="w-full h-28 object-cover" />
+                      ) : header && header.format !== "TEXT" ? (
+                        <div className="bg-slate-200 h-28 flex items-center justify-center text-xs font-semibold text-slate-500 uppercase">
+                          {header.format.toLowerCase()}
+                        </div>
+                      ) : null}
+                      <div className="p-3">
+                        {header?.format === "TEXT" && (
+                          <p className="text-[13px] font-bold text-slate-800 mb-1">
+                            {fillPreview(header.text, "header", selectedTemplate, params)}
+                          </p>
+                        )}
+                        {limitedTimeOffer && (
+                          <p className="text-[12px] font-semibold text-slate-700 mb-1">⏱ {limitedTimeOffer}</p>
+                        )}
+                        <p className="text-[13px] text-slate-800 leading-relaxed whitespace-pre-wrap">
+                          {fillPreview(body, "body", selectedTemplate, params)}
+                        </p>
+                        {footer && <p className="text-[11px] text-slate-400 mt-1">{footer}</p>}
+                        <p className="text-[10px] text-slate-400 mt-2 text-right">12:00 PM ✓✓</p>
+                      </div>
+                    </div>
+                    {buttons.map((b, i) => (
+                      <div key={i} className="mt-1 bg-white rounded-xl shadow-sm py-2 text-center text-[13px] font-medium text-sky-600">
+                        {b.text || (b.type === "COPY_CODE" ? "Copy code" : b.type.toLowerCase())}
+                      </div>
+                    ))}
                   </div>
-                )}
-                <div className="p-3">
-                  <p className="text-[13px] text-slate-800 leading-relaxed">
-                    {selectedTemplate.preview.replace("{{customer_name}}", "Customer Name")}
-                  </p>
-                  <p className="text-[10px] text-slate-400 mt-2 text-right">12:00 PM ✓✓</p>
-                </div>
-              </div>
+                );
+              })()}
             </div>
           </div>
 
