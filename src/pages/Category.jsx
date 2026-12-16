@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import axios from "axios";
 import { backendUrl } from "../constants";
 import { toast } from "react-toastify";
+import { compressImage } from "../utils/image";
 import {
   FaTrash,
   FaPlus,
@@ -18,6 +19,8 @@ const Category = ({ token }) => {
   const [showAddCategory, setShowAddCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategorySequence, setNewCategorySequence] = useState(0);
+  const [newCategoryImage, setNewCategoryImage] = useState(null);
+  const [saving, setSaving] = useState(false);
 
   const [isEditing, setIsEditing] = useState(null); // id of category being edited
   const [editName, setEditName] = useState("");
@@ -46,23 +49,56 @@ const Category = ({ token }) => {
 
   const handleAddCategory = async (e) => {
     e.preventDefault();
-    if (!newCategoryName.trim()) return;
+    if (!newCategoryName.trim() || saving) return;
 
     try {
+      setSaving(true);
+      const data = new FormData();
+      data.append("name", newCategoryName);
+      data.append("sequence", newCategorySequence);
+      if (newCategoryImage) {
+        data.append("image", await compressImage(newCategoryImage));
+      }
       const res = await axios.post(
         `${backendUrl}/api/category/add`,
-        { name: newCategoryName, sequence: newCategorySequence },
+        data,
         { headers: { Authorization: `Bearer ${token}` } },
       );
       if (res.data.success) {
         toast.success("Category added");
         setNewCategoryName("");
         setNewCategorySequence(0);
+        setNewCategoryImage(null);
         setShowAddCategory(false);
         fetchCategories();
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to add category");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Upload, replace or (with no file) remove a category's photo
+  const handleCategoryPhoto = async (cat, file) => {
+    try {
+      setSaving(true);
+      const data = new FormData();
+      data.append("id", cat._id);
+      data.append("name", cat.name);
+      if (file) data.append("image", await compressImage(file));
+      else data.append("removeImage", "true");
+      const res = await axios.post(`${backendUrl}/api/category/update`, data, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.data.success) {
+        toast.success(file ? "Photo saved" : "Photo removed");
+        await fetchCategories();
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to save photo");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -197,12 +233,22 @@ const Category = ({ token }) => {
               />
               <button
                 type="submit"
-                className="bg-slate-900 text-white px-8 rounded-xl font-black text-xs uppercase tracking-widest whitespace-nowrap"
+                disabled={saving}
+                className="bg-slate-900 text-white px-8 rounded-xl font-black text-xs uppercase tracking-widest whitespace-nowrap disabled:opacity-50"
               >
-                Save Category
+                {saving ? "Saving..." : "Save Category"}
               </button>
             </div>
           </form>
+          <label className="block mt-4 text-[10px] font-black text-slate-400 uppercase tracking-[0.2em]">
+            Category photo (optional)
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => setNewCategoryImage(e.target.files[0] || null)}
+              className="block mt-2 text-xs normal-case tracking-normal text-slate-600"
+            />
+          </label>
         </div>
       )}
 
@@ -233,6 +279,9 @@ const Category = ({ token }) => {
                   >
                     {cat.sequence || 0}
                   </div>
+                  {cat.image && (
+                    <img src={cat.image} alt="" className="w-10 h-12 rounded-lg object-cover" />
+                  )}
                   <div>
                     {isEditing === cat._id ? (
                       <form onClick={e => e.stopPropagation()} onSubmit={handleUpdateCategory} className="flex items-center gap-2">
@@ -307,6 +356,45 @@ const Category = ({ token }) => {
 
               {expandedCategory === cat._id && (
                 <div className="p-6 bg-slate-50 border-t border-slate-100 animate-in fade-in slide-in-from-top-2 duration-300">
+                  <div className="mb-6">
+                    <label className="block text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-3 ml-1">
+                      Category Photo (optional)
+                    </label>
+                    <div className="flex items-center gap-4">
+                      {cat.image ? (
+                        <img src={cat.image} alt={cat.name} className="w-20 h-24 rounded-xl object-cover border border-slate-200" />
+                      ) : (
+                        <p className="text-xs text-slate-400 italic">
+                          No photo: the website shows a product photo from this category.
+                        </p>
+                      )}
+                      <label className="bg-slate-900 text-white px-5 py-2 rounded-lg text-xs font-black uppercase tracking-widest cursor-pointer hover:bg-slate-800">
+                        {saving ? "Saving..." : cat.image ? "Change Photo" : "Upload Photo"}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          disabled={saving}
+                          onChange={(e) => {
+                            const file = e.target.files[0];
+                            e.target.value = "";
+                            if (file) handleCategoryPhoto(cat, file);
+                          }}
+                        />
+                      </label>
+                      {cat.image && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => handleCategoryPhoto(cat, null)}
+                          className="text-rose-500 text-xs font-black uppercase"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="mb-6">
                     <label className="block text-[10px] font-black text-slate-400 uppercase tracking-[0.2em] mb-3 ml-1">
                       Add New Sub-Category
