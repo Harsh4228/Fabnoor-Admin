@@ -25,7 +25,7 @@ const Login = ({ setToken }) => {
 
         } catch (error) {
             console.log(error);
-            toast.error(error.message);
+            toast.error(error.response?.data?.message || error.message);
         } finally {
             setLoading(false);
         }
@@ -43,7 +43,7 @@ const Login = ({ setToken }) => {
                 toast.error(response.data.message);
             }
         } catch (error) {
-            toast.error(error.message);
+            toast.error(error.response?.data?.message || error.message);
         } finally {
             setLoading(false);
         }
@@ -66,7 +66,7 @@ const Login = ({ setToken }) => {
                 toast.error(response.data.message);
             }
         } catch (error) {
-            toast.error(error.message);
+            toast.error(error.response?.data?.message || error.message);
         } finally {
             setLoading(false);
         }

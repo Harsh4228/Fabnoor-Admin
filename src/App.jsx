@@ -1,29 +1,31 @@
-import React, { useEffect, useState, useRef, useCallback } from "react";
+import React, { useEffect, useState, useRef, useCallback, lazy, Suspense } from "react";
 import Navbar from "./components/Navbar";
 import Sidebar from "./components/Sidebar";
 import { Routes, Route, useNavigate, useLocation } from "react-router-dom";
 import { io } from "socket.io-client";
 import { backendUrl } from "./constants";
-import Add from "./pages/Add";
-import List from "./pages/List";
-import Orders from "./pages/Order";
-import Users from "./pages/Users";
 
 import Login from "./components/Login";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
-import ReelsAdmin from "./pages/ReelsAdmin";
-import GlobalDiscount from "./pages/GlobalDiscount";
 import ScrollToTop from "./components/ScrollToTop";
-import Category from "./pages/Category";
-import HeroImages from "./pages/HeroImages";
-import PageImages from "./pages/PageImages";
-import Dashboard from "./pages/Dashboard";
-import Reports from "./pages/Reports";
-import SignupRequests from "./pages/SignupRequests";
-import WhatsAppBroadcast from "./pages/WhatsAppBroadcast";
-import WhatsAppChat from "./pages/WhatsAppChat";
-import Trash from "./pages/Trash";
+
+// Each page is downloaded when first opened
+const Add = lazy(() => import("./pages/Add"));
+const List = lazy(() => import("./pages/List"));
+const Orders = lazy(() => import("./pages/Order"));
+const Users = lazy(() => import("./pages/Users"));
+const ReelsAdmin = lazy(() => import("./pages/ReelsAdmin"));
+const GlobalDiscount = lazy(() => import("./pages/GlobalDiscount"));
+const Category = lazy(() => import("./pages/Category"));
+const HeroImages = lazy(() => import("./pages/HeroImages"));
+const PageImages = lazy(() => import("./pages/PageImages"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Reports = lazy(() => import("./pages/Reports"));
+const SignupRequests = lazy(() => import("./pages/SignupRequests"));
+const WhatsAppBroadcast = lazy(() => import("./pages/WhatsAppBroadcast"));
+const WhatsAppChat = lazy(() => import("./pages/WhatsAppChat"));
+const Trash = lazy(() => import("./pages/Trash"));
 
 const WA_GREEN = "#22c55e";
 
@@ -115,7 +117,7 @@ const AppInner = ({ token, setToken }) => {
   // Global socket — always-on, shows toast + badge on any page
   useEffect(() => {
     if (!token) return;
-    const socket = io(backendUrl, { transports: ["websocket", "polling"] });
+    const socket = io(backendUrl, { transports: ["websocket", "polling"], auth: { token } });
 
     // Resync on every (re)connect so a push missed while disconnected
     // (server restarts, free-tier sleep/wake, etc.) isn't lost forever.
@@ -171,6 +173,7 @@ const AppInner = ({ token, setToken }) => {
 
             <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 md:p-6 lg:p-8">
               <div className="max-w-[1600px] mx-auto">
+                <Suspense fallback={<div className="min-h-[60vh]" />}>
                 <Routes>
                   <Route path="/" element={<Dashboard token={token} />} />
                   <Route path="/dashboard" element={<Dashboard token={token} />} />
@@ -190,6 +193,7 @@ const AppInner = ({ token, setToken }) => {
                   <Route path="/trash" element={<Trash token={token} />} />
                   <Route path="*" element={<Dashboard token={token} />} />
                 </Routes>
+                </Suspense>
               </div>
             </main>
           </div>

@@ -95,6 +95,9 @@ const FilterSelect = ({ value, onChange, options, placeholder }) => {
 };
 
 /* ================= QUICK EDIT COMPONENT ================= */
+// Colours can share one design code, so a variant is code + colour + fabric.
+const variantKey = (v) => [v.code, v.color, v.fabric || v.type].join("|");
+
 const VariantQuickEdit = ({
   productId,
   variant,
@@ -160,7 +163,7 @@ const VariantQuickEdit = ({
           </span>
           {/* Hide / Show toggle */}
           <button
-            onClick={() => onToggleHidden(productId, variant.code)}
+            onClick={() => onToggleHidden(productId, variant)}
             disabled={isToggling}
             title={isHidden ? "Show on website" : "Hide from website"}
             className={`ml-1 w-6 h-6 flex items-center justify-center rounded-md border transition-all ${
@@ -226,7 +229,7 @@ const VariantQuickEdit = ({
           <div className="flex gap-1">
             <button
               onClick={() =>
-                onSave(productId, variant.code, {
+                onSave(productId, variant, {
                   price: Number(price),
                   stock: Number(stock),
                 })
@@ -355,12 +358,12 @@ const List = ({ token }) => {
   /* ================= QUICK UPDATE ================= */
   const [quickUpdateLoading, setQuickUpdateLoading] = useState(null); // variantCode
 
-  const handleQuickUpdate = async (productId, variantCode, updates) => {
-    setQuickUpdateLoading(variantCode);
+  const handleQuickUpdate = async (productId, variant, updates) => {
+    setQuickUpdateLoading(variantKey(variant));
     try {
       const res = await axios.post(
         `${backendUrl}/api/product/update-quick`,
-        { id: productId, variantUpdates: [{ code: variantCode, ...updates }] },
+        { id: productId, variantUpdates: [{ code: variant.code, color: variant.color, fabric: variant.fabric || variant.type, ...updates }] },
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
@@ -372,7 +375,7 @@ const List = ({ token }) => {
               return {
                 ...p,
                 variants: p.variants.map((v) =>
-                  v.code === variantCode ? { ...v, ...updates } : v,
+                  variantKey(v) === variantKey(variant) ? { ...v, ...updates } : v,
                 ),
               };
             }
@@ -390,12 +393,12 @@ const List = ({ token }) => {
   /* ================= TOGGLE VARIANT HIDDEN ================= */
   const [toggleHiddenLoading, setToggleHiddenLoading] = useState(null); // variantCode
 
-  const handleToggleHidden = async (productId, variantCode) => {
-    setToggleHiddenLoading(variantCode);
+  const handleToggleHidden = async (productId, variant) => {
+    setToggleHiddenLoading(variantKey(variant));
     try {
       const res = await axios.post(
         `${backendUrl}/api/product/toggle-variant-hidden`,
-        { id: productId, variantCode },
+        { id: productId, variantCode: variant.code, color: variant.color, fabric: variant.fabric || variant.type },
         { headers: { Authorization: `Bearer ${token}` } },
       );
       if (res.data.success) {
@@ -406,7 +409,7 @@ const List = ({ token }) => {
               return {
                 ...p,
                 variants: p.variants.map((v) =>
-                  v.code === variantCode ? { ...v, hidden: res.data.hidden } : v,
+                  variantKey(v) === variantKey(variant) ? { ...v, hidden: res.data.hidden } : v,
                 ),
               };
             }
@@ -934,14 +937,14 @@ const List = ({ token }) => {
                     <div className="flex flex-wrap gap-2 mt-2.5">
                       {(p.variants || []).map((v, i) => (
                         <VariantQuickEdit
-                          key={v.code || i}
+                          key={`${variantKey(v)}-${i}`}
                           productId={p._id}
                           variant={v}
                           currency={currency}
                           onSave={handleQuickUpdate}
-                          isLoading={quickUpdateLoading === v.code}
+                          isLoading={quickUpdateLoading === variantKey(v)}
                           onToggleHidden={handleToggleHidden}
-                          isToggling={toggleHiddenLoading === v.code}
+                          isToggling={toggleHiddenLoading === variantKey(v)}
                           lowStockThreshold={lowStockThreshold}
                         />
                       ))}
@@ -1178,7 +1181,7 @@ const List = ({ token }) => {
 
                     return (
                       <div
-                        key={v.code || i}
+                        key={`${variantKey(v)}-${i}`}
                         className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm hover:shadow-md transition-shadow"
                       >
                         {/* Image Preview Header */}
@@ -1467,7 +1470,7 @@ const List = ({ token }) => {
               <button
                 onClick={() => {
                   setViewProduct(null);
-                  setEditProduct(deepClone(viewProduct));
+                  setEditProduct(structuredClone(viewProduct));
                 }}
                 className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-bold shadow-lg hover:bg-slate-800 transition-all flex items-center justify-center gap-2"
               >

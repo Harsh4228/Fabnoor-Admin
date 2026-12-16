@@ -102,7 +102,7 @@ const WhatsAppChat = ({ token }) => {
   }, [token, loadConversations]);
 
   useEffect(() => {
-    const socket = io(backendUrl, { transports: ["websocket", "polling"] });
+    const socket = io(backendUrl, { transports: ["websocket", "polling"], auth: { token } });
     socketRef.current = socket;
 
     socket.on("connect", resyncAll);
