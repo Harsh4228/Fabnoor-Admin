@@ -3,6 +3,7 @@ import axios from "axios";
 import { backendUrl, currency } from "../constants";
 import { toast } from "react-toastify";
 import { formatNumber } from "../utils/price";
+import { compressImage } from "../utils/image";
 
 const SIZES = [
   "S",
@@ -651,13 +652,15 @@ const List = ({ token }) => {
       fd.append("variants", JSON.stringify(payload));
 
       // upload new images if any
-      editProduct.variants.forEach((v) => {
+      for (const v of editProduct.variants) {
         if (v.newImages?.length) {
           const fabricVal = v.fabric || v.type || "";
           const key = `${getKey(v.color)}_${getKey(fabricVal)}_images`;
-          v.newImages.forEach((file) => fd.append(key, file));
+          for (const file of v.newImages) {
+            fd.append(key, await compressImage(file));
+          }
         }
-      });
+      }
 
       await axios.post(`${backendUrl}/api/product/edit`, fd, {
         headers: { Authorization: `Bearer ${token}` },

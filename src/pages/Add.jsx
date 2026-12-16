@@ -3,6 +3,7 @@ import axios from "axios";
 import { backendUrl } from "../constants";
 import { toast } from "react-toastify";
 import { formatNumber } from "../utils/price";
+import { compressImage } from "../utils/image";
 
 const SIZES = [
   "S",
@@ -221,12 +222,13 @@ const Add = ({ token }) => {
       );
 
       // ✅ Images (dynamic keys)
-      variants.forEach((variant) => {
+      // one at a time to keep memory low on phones and older PCs
+      for (const variant of variants) {
         const key = `${getKey(variant.color)}_${getKey(variant.fabric)}_images`;
-        variant.images.forEach((file) => {
-          formData.append(key, file);
-        });
-      });
+        for (const file of variant.images) {
+          formData.append(key, await compressImage(file));
+        }
+      }
 
       const authToken = token || localStorage.getItem("token");
 
